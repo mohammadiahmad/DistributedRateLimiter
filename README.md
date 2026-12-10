@@ -1,5 +1,9 @@
 # DistributedRateLimiter
 
+## Project summary
+
+DistributedRateLimiter is a Go HTTP proxy that shares a token-bucket rate limit across multiple instances using Redis and an atomic Lua script. Each admitted `GET /api` request is forwarded to a mock upstream; requests without an available token receive HTTP `429` and a `Retry-After` header. The mock API and Make targets provide a local setup for exercising the limiter with one or four instances.
+
 ## Project structure
 
 The code is organized by feature so each slice owns its configuration, runtime wiring, HTTP behavior, and implementation details:
