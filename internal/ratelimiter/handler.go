@@ -1,5 +1,4 @@
-// Package mockproxy exposes a rate-limited endpoint that forwards to the mock API.
-package mockproxy
+package ratelimiter
 
 import (
 	"context"
@@ -9,28 +8,27 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/mohammadiahmad/DistributedRateLimiter/internal/ratelimiter"
 )
 
-type Checker interface {
-	Check(context.Context) (ratelimiter.Decision, error)
+type checker interface {
+	Check(context.Context) (Decision, error)
 	Capacity() string
 }
 
-type Handler struct {
-	limiter  Checker
+type apiHandler struct {
+	limiter  checker
 	upstream string
 	client   *http.Client
 }
 
-func NewHandler(limiter Checker, upstream string) *Handler {
-	return &Handler{
+func newAPIHandler(limiter checker, upstream string) *apiHandler {
+	return &apiHandler{
 		limiter: limiter, upstream: upstream,
 		client: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
-func (h *Handler) Handle(c *fiber.Ctx) error {
+func (h *apiHandler) handle(c *fiber.Ctx) error {
 	decision, err := h.limiter.Check(c.Context())
 	if err != nil {
 		c.Set("Retry-After", "1")
@@ -44,24 +42,23 @@ func (h *Handler) Handle(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusTooManyRequests).SendString("rate limit exceeded\n")
 	}
 
-	req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, h.upstream, nil)
+	request, err := http.NewRequestWithContext(c.Context(), http.MethodGet, h.upstream, nil)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).SendString("could not create upstream request\n")
 	}
-	resp, err := h.client.Do(req)
+	response, err := h.client.Do(request)
 	if err != nil {
 		return c.Status(fiber.StatusBadGateway).SendString("mock API unavailable\n")
 	}
-	defer resp.Body.Close()
+	defer response.Body.Close()
 	for _, name := range []string{"Content-Type", "Retry-After"} {
-		if value := resp.Header.Get(name); value != "" {
+		if value := response.Header.Get(name); value != "" {
 			c.Set(name, value)
 		}
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(response.Body)
 	if err != nil {
 		return c.Status(fiber.StatusBadGateway).SendString("could not read mock API response\n")
 	}
-	c.Status(resp.StatusCode)
-	return c.Send(body)
+	return c.Status(response.StatusCode).Send(body)
 }

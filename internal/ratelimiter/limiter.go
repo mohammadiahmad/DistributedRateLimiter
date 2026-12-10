@@ -1,4 +1,3 @@
-// Package ratelimiter loads and evaluates the Redis token-bucket script.
 package ratelimiter
 
 import (
@@ -8,9 +7,18 @@ import (
 	"strconv"
 	"time"
 
+	redisassets "github.com/mohammadiahmad/DistributedRateLimiter/redis"
 	"github.com/redis/go-redis/v9"
 )
 
+// Decision is the result of checking one request against the shared bucket.
+type Decision struct {
+	Allowed    bool
+	Remaining  int64
+	RetryAfter time.Duration
+}
+
+// Limiter evaluates the feature's atomic Redis token-bucket script.
 type Limiter struct {
 	redis      redis.UniversalClient
 	script     *redis.Script
@@ -19,18 +27,23 @@ type Limiter struct {
 	refillRate string
 }
 
-type Decision struct {
-	Allowed    bool
-	Remaining  int64
-	RetryAfter time.Duration
-}
-
+// New loads the embedded script, or the supplied script path, into Redis.
+// An empty scriptPath uses the script embedded by the redis package.
 func New(ctx context.Context, redisClient redis.UniversalClient, scriptPath, key string, capacity, refillRate int) (*Limiter, error) {
-	scriptSource, err := os.ReadFile(scriptPath)
-	if err != nil {
-		return nil, fmt.Errorf("read Lua script: %w", err)
+	if capacity <= 0 || refillRate <= 0 {
+		return nil, fmt.Errorf("capacity and refill rate must be positive")
 	}
-	script := redis.NewScript(string(scriptSource))
+
+	scriptSource := redisassets.TokenBucketScript()
+	if scriptPath != "" {
+		contents, err := os.ReadFile(scriptPath)
+		if err != nil {
+			return nil, fmt.Errorf("read Lua script: %w", err)
+		}
+		scriptSource = string(contents)
+	}
+
+	script := redis.NewScript(scriptSource)
 	if err := script.Load(ctx, redisClient).Err(); err != nil {
 		return nil, fmt.Errorf("load Lua script into Redis: %w", err)
 	}
@@ -49,10 +62,10 @@ func (l *Limiter) Check(ctx context.Context) (Decision, error) {
 	if !ok || len(values) != 3 {
 		return Decision{}, fmt.Errorf("invalid rate-limiter response: %T", result)
 	}
-	allowed, aOK := values[0].(int64)
+	allowed, allowedOK := values[0].(int64)
 	remaining, remainingOK := values[1].(int64)
 	retryMS, retryOK := values[2].(int64)
-	if !aOK || !remainingOK || !retryOK {
+	if !allowedOK || !remainingOK || !retryOK || (allowed != 0 && allowed != 1) {
 		return Decision{}, fmt.Errorf("invalid rate-limiter response values: %#v", values)
 	}
 	return Decision{
